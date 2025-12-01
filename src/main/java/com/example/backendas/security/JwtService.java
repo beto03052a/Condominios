@@ -1,72 +1,72 @@
 package com.example.backendas.security;
 
 import io.github.cdimascio.dotenv.Dotenv;
-import io.jsonwebtoken.*;
-import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.security.Key;
-import java.util.*;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Function;
 
 @Service
 public class JwtService {
 
-    private final Dotenv dotenv = Dotenv.configure()
-            .ignoreIfMissing() // Evita excepción si .env no existe
-            .load();
-
     private Key key;
 
     @PostConstruct
     public void initKey() {
-        String secret = null;
+        // 1. PRIMERO: Intentar cargar desde Variables de Entorno (Render / Producción)
+        String secret = System.getenv("JWT_SECRET");
 
-        try {
-            secret = dotenv.get("JWT_SECRET");
-        } catch (Exception ignored) {
-        }
-
+        // 2. SEGUNDO: Si no hay variable de entorno, intentar cargar desde .env (Local)
         if (secret == null || secret.isBlank()) {
-            secret = System.getenv("JWT_SECRET");
+            try {
+                Dotenv dotenv = Dotenv.configure().ignoreIfMissing().load();
+                secret = dotenv.get("JWT_SECRET");
+            } catch (Exception ignored) {
+                // Ignoramos error si no existe .env, ya que en Render no existirá
+            }
         }
 
+        // 3. Validación final
         if (secret == null || secret.isBlank()) {
-            throw new IllegalStateException("No se encontró JWT_SECRET ni en .env ni en variables del sistema");
+            throw new IllegalStateException("❌ CRÍTICO: No se encontró JWT_SECRET en variables de entorno ni en .env");
         }
 
-        // Validar tamaño mínimo (256 bits = 32 bytes codificados Base64)
-        byte[] keyBytes = Decoders.BASE64.decode(secret.trim());
-        if (keyBytes.length < 32) {
-            throw new IllegalStateException("La clave JWT_SECRET es demasiado corta. Debe ser ≥ 256 bits (usa openssl rand -base64 64)");
-        }
+        // 4. Generar la llave (Usamos UTF_8 para aceptar texto plano como clave)
+        byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
 
+        // Validación de seguridad (HMAC-SHA512 requiere claves largas)
+        // Nota: Si tu clave es corta, esto lanzará error. Asegúrate que en Render tu clave sea larga.
         this.key = Keys.hmacShaKeyFor(keyBytes);
-        System.out.println("JWT_SECRET cargada correctamente (" + keyBytes.length * 8 + " bits)");
+
+        System.out.println("✅ JWT_SECRET cargada correctamente en modo: " + (System.getenv("JWT_SECRET") != null ? "NUBE (Env)" : "LOCAL (.env)"));
     }
 
     private Key getSignInKey() {
         if (key == null) {
-            initKey(); // fallback si no fue inicializado
+            initKey();
         }
         return key;
     }
 
-    // Extrae el username (subject)
     public String extractUsername(String token) {
         return extractClaim(token, Claims::getSubject);
     }
 
-    // Extrae un claim genérico
     public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
         final Claims claims = extractAllClaims(token);
         return claimsResolver.apply(claims);
     }
 
-    // Parse completo del token
     private Claims extractAllClaims(String token) {
         return Jwts.parserBuilder()
                 .setSigningKey(getSignInKey())
@@ -75,7 +75,6 @@ public class JwtService {
                 .getBody();
     }
 
-    // Genera token con claims extra y roles
     public String generateToken(UserDetails userDetails) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("roles", userDetails.getAuthorities());
@@ -89,7 +88,6 @@ public class JwtService {
                 .compact();
     }
 
-    // Valida token
     public boolean isTokenValid(String token, UserDetails userDetails) {
         final String username = extractUsername(token);
         return (username.equals(userDetails.getUsername()) && !isTokenExpired(token));
@@ -103,4 +101,3 @@ public class JwtService {
         return extractClaim(token, Claims::getExpiration);
     }
 }
-
